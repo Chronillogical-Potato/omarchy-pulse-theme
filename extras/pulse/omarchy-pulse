@@ -3328,7 +3328,9 @@ class Hub:
                 self.edge_alert("disk", "Disk /", s["disk"] >= 95, f"{s['disk']:.0f}% used")
             except Exception as e:   # noqa: BLE001
                 log(f"system: {e}")
-            time.sleep(2)
+            mons = self.mons
+            all_covered = bool(mons) and all(m.get("covered") for m in mons.values())
+            time.sleep(5 if (self.locked or all_covered) else 2)
 
     _edges: dict = {}
 
@@ -3486,7 +3488,9 @@ class Hub:
             except Exception:   # noqa: BLE001
                 self.cover_url = ""
                 self.drop_widget("media")
-            time.sleep(3)
+            mons = self.mons
+            all_covered = bool(mons) and all(m.get("covered") for m in mons.values())
+            time.sleep(10 if (self.locked or all_covered) else 3)
 
     # -- 1.6: the city takes the colours of the album that is playing ([music] colors = true)
     def cover_now(self) -> str:
@@ -7411,6 +7415,18 @@ def run_wall(url: str, gpu: str = "auto", dmabuf: str = "auto", prefer: str = "a
         ctx.set_cache_model(WebKit2.CacheModel.DOCUMENT_VIEWER)
     except Exception:   # noqa: BLE001
         pass
+    try:
+        mps = WebKit2.MemoryPressureSettings()
+        mps.set_memory_limit(192)
+        mps.set_conservative_threshold(0.45)
+        mps.set_strict_threshold(0.75)
+        mps.set_poll_interval(10)
+        mps.set_kill_threshold(0.0)
+        wdm = ctx.get_website_data_manager()
+        if wdm is not None:
+            wdm.set_memory_pressure_settings(mps)
+    except Exception as e:   # noqa: BLE001
+        log(f"WebKit memory pressure setup skipped: {e}")
     for i in range(disp.get_n_monitors()):
         mon = disp.get_monitor(i)
         g = mon.get_geometry()
