@@ -225,7 +225,7 @@ PulseScene.register("garage", {
 
     // ---- the mechanics: one per agent
     var agents = (st.agents || []).slice(0, 6);
-    var mh = H * 0.2;
+    var mh = H * 0.2, labels = [];
     agents.forEach(function (ag, i) {
       var side = i % 2 ? 1 : -1, row = Math.floor(i / 2);
       var x = cx + side * L * (0.8 + row * 0.17), y = liftTop + H * 0.035 + row * H * 0.035;
@@ -237,9 +237,18 @@ PulseScene.register("garage", {
       if (done > 0) { g.strokeStyle = C(ok, 0.8 * done); g.lineWidth = Math.max(1.5, H / 450); g.beginPath(); g.arc(x, y - mh * 0.55, mh * (0.55 + (1 - done) * 0.35), 0, Math.PI * 2); g.stroke(); }
       var mins = Math.max(0, Math.round(((st.t || Date.now() / 1000) - (ag.since || st.t || Date.now() / 1000)) / 60));
       self.hit.push([x, y - mh * 0.5, mh * 0.55, (ag.name || "an agent") + " · " + state + (ag.text && !st.privacy ? " · " + ag.text : "") + (mins ? " · " + mins + " min" : "")]);
-      // the name on the overalls
+      // the name goes under the feet, where no arm, wrench or clipboard can cover it (drawn after every mechanic)
       var nm = String(ag.name || "");
-      if (nm && !st.privacy && state !== "gone") { g.fillStyle = C([255, 255, 255], 0.75); g.font = Math.round(mh * 0.075) + "px monospace"; g.textAlign = "center"; g.fillText(nm.slice(0, 8), x, y - mh * 0.47); }
+      if (nm && !st.privacy && state !== "gone") labels.push([x, y, nm.slice(0, 8)]);
+    });
+    labels.forEach(function (lb) {
+      var fs = Math.round(mh * 0.075), text = lb[2];
+      g.font = fs + "px monospace"; g.textAlign = "center";
+      var tw = g.measureText(text).width, base = lb[1] + fs * 1.35, padX = fs * 0.45, padY = fs * 0.3;
+      g.fillStyle = C([8, 8, 12], 0.7);
+      self.rr(g, lb[0] - tw / 2 - padX, base - fs - padY + fs * 0.12, tw + padX * 2, fs + padY * 2, fs * 0.35); g.fill();
+      g.fillStyle = C([255, 255, 255], 0.9);
+      g.fillText(text, lb[0], base);
     });
 
     // ---- the instrument cluster on a bench at the bottom: CPU as engine load, GPU, RAM, disk, network
