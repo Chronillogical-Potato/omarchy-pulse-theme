@@ -1,6 +1,6 @@
 # Omarchy Pulse — a live wallpaper for Omarchy
 
-**Version 1.8.1** · **new: [Pulse native 1.0](#pulse-native-10-the-same-wallpaper-in-rust)**, drawn on the GPU without a browser · [what's new](#new-in-18) · [try it in ten minutes](#try-18-in-ten-minutes) · [the scene editor](docs/EDITOR.md) · [share and install scenes](docs/PACKAGES.md) · [create a scene](docs/SCENES.md) · [the guide](docs/GUIDE.md) · [every command](docs/GUIDE.md#36-every-command)
+**Version 1.9.0** · **new: [Pulse native 1.0](#pulse-native-10-the-same-wallpaper-in-rust)**, drawn on the GPU without a browser · [what's new](#new-in-18) · [try it in ten minutes](#try-18-in-ten-minutes) · [the scene editor](docs/EDITOR.md) · [share and install scenes](docs/PACKAGES.md) · [create a scene](docs/SCENES.md) · [the guide](docs/GUIDE.md) · [every command](docs/GUIDE.md#36-every-command)
 
 ![Omarchy Pulse 1.5: the noir scene, a futuristic megacity at night with the agent's face on the big screen, candles for what expires, the energy river, robots on the floor (demo data)](preview.png)
 
@@ -134,6 +134,17 @@ measure it against the web wallpaper: [native/README.md](https://github.com/pier
 Still different from the web page: community scenes written in JavaScript do not run (the three that come with
 Pulse, `mars`, `monolith` and `pond`, are written again in Rust).
 
+## New in 1.9
+
+- **Two optional scenes.** `canopy` (CommitCanopy): one tree per Git repo at a crimson sunset, growing with the commits of the week; a green CI lights blossoms, a failed CI turns leaves red, and an agent lights the tree it works on. `garage` (BuildGarage): a workshop where your PC is a coupe on a lift and the AI agents are mechanics; working, waiting, failed and done agents look different, a board shows each repo's CI, and an instrument cluster shows CPU, GPU, RAM, disk and network. Both are off unless you choose them: `[pulse] scene = "canopy"` or `scene = "garage"` in `pulse.toml`. The default scene stays `sphere`.
+- **Sources stop cleanly.** When `pulse.toml` is saved, a stream source and what it started are stopped together, so processes no longer stay behind and pile up at every reload. A command source that runs past its timeout stops its child processes too, and finished stream and camera processes are dropped and their pipes closed.
+- **Chatty streams keep going.** A stream or camera that writes a lot to its error output (more than the pipe holds, 64 KB) no longer blocks.
+- **City name at install.** A city typed during `install-live` is saved as typed, even with `&`, a backslash or a quote.
+- **WebKit memory settings.** Pulse sets WebKit's memory-pressure settings (192 MB, never killing the process) for WebKit's network process. Older WebKit versions that do not support this keep their previous behavior.
+- **Slower polling when idle.** When the screen is locked or all monitors are covered, system data is read every 5 seconds instead of 2, and media data every 10 seconds instead of 3. The usual intervals return when the screen is unlocked and a monitor is visible. While the screen is locked, an alert about temperature or disk can arrive a few seconds later than before.
+
+Thanks to micro23 (https://github.com/micro23) for the profiling and the patches in [#44](https://github.com/piermark/omarchy-pulse-theme/issues/44), and to MyOwnDataCenter for the scene ideas in [#28](https://github.com/piermark/omarchy-pulse-theme/issues/28).
+
 ## New in 1.8
 
 **A city that looks like one, your datacenter in it, and scenes made by describing them.**
@@ -184,7 +195,7 @@ Each step is on its own; none changes your panels or your sources. Every `pulse.
 ```bash
 omarchy-theme-install https://github.com/piermark/omarchy-pulse-theme
 ~/.config/omarchy/themes/pulse/extras/install-live
-omarchy-pulse doctor           # the first line says Omarchy Pulse 1.8.1
+omarchy-pulse doctor           # the first line says Omarchy Pulse 1.9.0
 ```
 
 **1. The new look.** Nothing to do: your city now has one real light, volume, mist and reflections. Wait for the rain,
