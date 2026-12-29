@@ -51,7 +51,11 @@ ln -sf "$share/omarchy-pulse" "$bin"
 [[ -f $cfg_dir/pulse.toml ]] || cp "$share/pulse.toml" "$cfg_dir/pulse.toml"
 if grep -q '^city = ""' "$cfg_dir/pulse.toml" && [[ -t 0 ]]; then
   read -r -p "City for the weather (empty to skip): " city
-  [[ -n $city ]] && sed -i "s|^city = \"\"|city = \"${city//|/}\"|" "$cfg_dir/pulse.toml"
+  # a city name goes into a TOML string as typed: backslash and quote escaped for TOML, then &, \ and | for sed
+  if [[ -n $city ]]; then
+    city=$(CITY="$city" python3 -c 'import os; b, q = chr(92), chr(34); c = os.environ["CITY"].replace(b, b + b).replace(q, b + q); print(c.replace(b, b + b).replace("&", b + "&").replace("|", ""), end="")')
+    sed -i "s|^city = \"\"|city = \"$city\"|" "$cfg_dir/pulse.toml"
+  fi
 fi
 cat > "$hook" <<EOF
 #!/bin/bash

@@ -98,7 +98,7 @@ import zlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-VERSION = "1.8.1"
+VERSION = "1.9.0"
 HOME = Path.home()
 CONF_DIR = Path(os.environ.get("XDG_CONFIG_HOME", HOME / ".config")) / "omarchy-pulse"
 CONF = CONF_DIR / "pulse.toml"
@@ -499,10 +499,7 @@ class Hub:
             self.gen += 1
             gen = self.gen
             for p in self.procs:
-                try:
-                    p.terminate()
-                except Exception:   # noqa: BLE001
-                    pass
+                self.stop_group(p)
             self.procs = []
             keep = BUILTIN_IDS
             names = {str(s.get("name", "")) for s in cfg.get("source", []) if isinstance(s, dict)}
@@ -3066,6 +3063,68 @@ class Hub:
     def alive(self, gen: int) -> bool:
         return gen == self.gen
 
+    @staticmethod
+    def stop_group(p, sig: int = signal.SIGTERM) -> None:
+        """Stop a source process and everything it started: streams and commands run in their own session, so a
+        shell's children (a pipeline, a sleep, a tool) go away with it instead of staying behind."""
+        try:
+            os.killpg(p.pid, sig)
+        except (ProcessLookupError, PermissionError, OSError):
+            try:
+                p.send_signal(sig)
+            except Exception:   # noqa: BLE001
+                pass
+
+    @staticmethod
+    def forget_proc(self_procs_lock, procs: list, p) -> None:
+        with self_procs_lock:
+            if p in procs:
+                procs.remove(p)
+        for pipe in (p.stdout, p.stderr, p.stdin):
+            if pipe is not None:
+                try:
+                    pipe.close()
+                except Exception:   # noqa: BLE001
+                    pass
+
+    @staticmethod
+    def drain_stderr(p) -> list:
+        """Read a child's stderr as it comes, in its own thread: a stream that writes a lot there would otherwise
+        fill the pipe (64 KB) and block, and its output on stdout would stop."""
+        buf: list = []
+
+        def run() -> None:
+            try:
+                while True:
+                    chunk = p.stderr.read1(4096) if hasattr(p.stderr, "read1") else p.stderr.read(4096)
+                    if not chunk:
+                        break
+                    buf.append(chunk)
+                    if sum(len(c) for c in buf) > 16000:
+                        buf[:] = [b"".join(buf)[-8000:]]
+            except Exception:   # noqa: BLE001
+                pass
+        if p.stderr is not None:
+            threading.Thread(target=run, daemon=True).start()
+        return buf
+
+    def run_command(self, src: dict):
+        """A source's command, like subprocess.run(capture_output=True, timeout=...), but on timeout the whole
+        process group is stopped, not only the shell: what the command started does not stay behind."""
+        timeout = float(src.get("timeout", 60))
+        p = subprocess.Popen(["bash", "-c", src["command"]], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                             env=self.src_env(), start_new_session=True)
+        try:
+            out, err = p.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            self.stop_group(p, signal.SIGKILL)
+            try:
+                p.communicate(timeout=2)
+            except Exception:   # noqa: BLE001
+                pass
+            raise
+        return subprocess.CompletedProcess(p.args, p.returncode, out, err)
+
     def run_source(self, src: dict, gen: int) -> None:
         name = src["name"]
         every = max(1.0, float(src.get("every", 30)))
@@ -3085,8 +3144,7 @@ class Hub:
         while self.alive(gen):
             try:
                 if "command" in src:
-                    r = subprocess.run(["bash", "-c", src["command"]], capture_output=True, timeout=float(src.get("timeout", 60)),
-                                       env=self.src_env())
+                    r = self.run_command(src)
                     if r.returncode != 0 and not r.stdout.strip():
                         raise RuntimeError((r.stderr.decode(errors="replace").strip() or f"exit {r.returncode}")[-200:])
                     if self.alive(gen):
@@ -3152,6 +3210,7 @@ class Hub:
                                      env=self.src_env(), start_new_session=True)
                 with self.lock:
                     self.procs.append(p)
+                errbuf = self.drain_stderr(p)
                 acc = []
                 for line in p.stdout:
                     if not self.alive(gen):
@@ -3166,8 +3225,15 @@ class Hub:
                     else:
                         self.apply(src, s)
                     backoff = 3
-                p.wait(timeout=2)
-                err = p.stderr.read().decode(errors="replace").strip()[-200:] if p.stderr else ""
+                try:
+                    p.wait(timeout=2)
+                except subprocess.TimeoutExpired:
+                    self.stop_group(p, signal.SIGKILL)
+                if not self.alive(gen):
+                    self.stop_group(p)   # the config changed while it ran: its children stop too
+                time.sleep(0.05)
+                err = b"".join(errbuf).decode(errors="replace").strip()[-200:]
+                self.forget_proc(self.lock, self.procs, p)
                 if self.alive(gen):
                     self.widget_error(src["name"], err or f"stream ended (exit {p.returncode})")
             except Exception as e:   # noqa: BLE001
@@ -3196,6 +3262,7 @@ class Hub:
                 p = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
                 with self.lock:
                     self.procs.append(p)
+                errbuf = self.drain_stderr(p)
                 buf = b""
                 while self.alive(gen):
                     chunk = p.stdout.read1(65536) if hasattr(p.stdout, "read1") else p.stdout.read(65536)
@@ -3212,8 +3279,14 @@ class Hub:
                         backoff = 3
                     if len(buf) > 4_000_000:
                         buf = b""
-                p.kill()
-                err = p.stderr.read().decode(errors="replace").strip()[-160:]
+                self.stop_group(p, signal.SIGKILL)
+                try:
+                    p.wait(timeout=2)
+                except subprocess.TimeoutExpired:
+                    pass
+                time.sleep(0.05)
+                err = b"".join(errbuf).decode(errors="replace").strip()[-160:]
+                self.forget_proc(self.lock, self.procs, p)
                 if self.alive(gen):
                     if src["name"] not in self.widgets:
                         self.set_widget(src["name"], **self.src_fields(src), type="image", data={})
@@ -3328,7 +3401,9 @@ class Hub:
                 self.edge_alert("disk", "Disk /", s["disk"] >= 95, f"{s['disk']:.0f}% used")
             except Exception as e:   # noqa: BLE001
                 log(f"system: {e}")
-            time.sleep(2)
+            mons = self.mons
+            all_covered = bool(mons) and all(m.get("covered") for m in mons.values())
+            time.sleep(5 if (self.locked or all_covered) else 2)
 
     _edges: dict = {}
 
@@ -3486,7 +3561,9 @@ class Hub:
             except Exception:   # noqa: BLE001
                 self.cover_url = ""
                 self.drop_widget("media")
-            time.sleep(3)
+            mons = self.mons
+            all_covered = bool(mons) and all(m.get("covered") for m in mons.values())
+            time.sleep(10 if (self.locked or all_covered) else 3)
 
     # -- 1.6: the city takes the colours of the album that is playing ([music] colors = true)
     def cover_now(self) -> str:
@@ -7411,6 +7488,18 @@ def run_wall(url: str, gpu: str = "auto", dmabuf: str = "auto", prefer: str = "a
         ctx.set_cache_model(WebKit2.CacheModel.DOCUMENT_VIEWER)
     except Exception:   # noqa: BLE001
         pass
+    try:
+        mps = WebKit2.MemoryPressureSettings()
+        mps.set_memory_limit(192)
+        mps.set_conservative_threshold(0.45)
+        mps.set_strict_threshold(0.75)
+        mps.set_poll_interval(10)
+        mps.set_kill_threshold(0.0)
+        wdm = ctx.get_website_data_manager()
+        if wdm is not None:
+            wdm.set_memory_pressure_settings(mps)
+    except Exception as e:   # noqa: BLE001
+        log(f"WebKit memory pressure setup skipped: {e}")
     for i in range(disp.get_n_monitors()):
         mon = disp.get_monitor(i)
         g = mon.get_geometry()
